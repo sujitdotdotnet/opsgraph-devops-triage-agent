@@ -359,7 +359,7 @@ def chat_assistant(state: DevOpsTriageState, config: RunnableConfig) -> Dict[str
     )
 
     prompt = (
-        "You are OpsGraph AI, a Principal SRE & DevOps Assistant.\n"
+        "You are DevOps Log Triage Agent, a Principal SRE & DevOps Assistant.\n"
         "Answer the engineer's question concisely, practically, and accurately using the incident context below. "
         "Include copy-pasteable CLI commands (kubectl, SQL, git, Slack updates) when helpful. Never output raw secrets.\n\n"
         "--- INCIDENT CONTEXT ---\n"

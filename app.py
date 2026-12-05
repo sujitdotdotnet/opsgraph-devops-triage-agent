@@ -1,5 +1,5 @@
 """
-app.py - OpsGraph AI: DevOps Log Triage, Ticket/Story & Human Approval Agent (Streamlit + LangGraph)
+app.py - DevOps Log Triage Agent: Automated Ticket/Story & Human Approval (Streamlit + LangGraph)
 
 Run locally:
     uv run streamlit run app.py
@@ -34,7 +34,7 @@ from llm_config import get_active_provider, get_model_name
 # Page Configuration & Styling
 # ---------------------------------------------------------------------------
 st.set_page_config(
-    page_title="OpsGraph AI | DevOps Log Triage Agent",
+    page_title="DevOps Log Triage Agent",
     page_icon="🛡️",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -344,8 +344,8 @@ def resume_human_decision(resume_payload: Dict[str, Any]):
 # Sidebar Controls
 # ---------------------------------------------------------------------------
 with st.sidebar:
-    st.markdown("## 🛡️ OpsGraph AI")
-    st.caption("LangGraph DevOps Log Triage & Ticket Copilot")
+    st.markdown("## 🛡️ DevOps Log Triage Agent")
+    st.caption("LangGraph SRE Logs Triage & Ticket Copilot")
 
     # 1. Provider & Secrets Status
     st.session_state.preferred_provider = st.selectbox(
@@ -461,7 +461,7 @@ pending_interrupt = active_thread.get("pending_interrupt")
 st.markdown(
     f"""
     <div class="hero-banner">
-      <div class="hero-title">🛡️ OpsGraph AI — DevOps Log Triage, Ticket Automation & Human Approval</div>
+      <div class="hero-title">🛡️ DevOps Log Triage Agent — Automated Ticket/Story & Human Approval</div>
       <p class="hero-sub">
         Powered by <strong>LangGraph</strong>: AI Intent Routing · 4-Way Parallel SRE Enrichment · Cyclic AI QA + DLP Guardrail Loop ·
         Deterministic Policy Gate · Human-in-the-Loop Approval & Revision · SQLite Checkpointing
@@ -753,7 +753,7 @@ with tab_board:
         dl_col1.download_button(
             "⬇️ Export All Tickets (JSON)",
             data=json.dumps(st.session_state.created_tickets, indent=2),
-            file_name="opsgraph_tickets.json",
+            file_name="devops_triage_tickets.json",
             mime="application/json",
             width="stretch",
         )
@@ -791,7 +791,7 @@ with tab_board:
 # TAB 4: SIMULATED DEVOPS ENVIRONMENT & LANGGRAPH FEATURE MAP
 # ===========================================================================
 with tab_env:
-    st.markdown("### 🧠 Mission 6 LangGraph Features Used in OpsGraph AI")
+    st.markdown("### 🧠 Mission 6 LangGraph Features Used in DevOps Log Triage Agent")
     feature_map = [
         {"LangGraph Concept": "1. Nodes & Edges", "Where Used": "16 modular DevOps nodes wired in StateGraph"},
         {"LangGraph Concept": "2. State & Reducers", "Where Used": "TypedDict + operator.add accumulators for evidence, trace, conversation_history, total_rewrites"},

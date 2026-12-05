@@ -1,4 +1,4 @@
-# 🛡️ OpsGraph AI — DevOps Log Triage, Ticket Automation & Human Approval (LangGraph + Streamlit)
+# 🛡️ DevOps Log Triage Agent — Ticket Automation & Human Approval (LangGraph + Streamlit)
 
 An end-to-end **DevOps & SRE AI Agent Chatbot** built with **LangGraph** and **Streamlit**, bringing together every workflow pattern from Mission 6 into a production-ready cloud app:
 
@@ -10,7 +10,7 @@ An end-to-end **DevOps & SRE AI Agent Chatbot** built with **LangGraph** and **S
 - **Human-in-the-Loop Approval (`human_approval`)**: Uses LangGraph `interrupt()` + `Command(resume=...)` with inline ticket editing, **Approve & Create**, **Approve + Queue Rollback**, **Request AI Revision** (loops back to `draft_ticket`!), or **Reject / Suppress**.
 - **Durable SQLite Checkpointing (`SqliteSaver`)**: Preserves thread state, pending approvals, and follow-up Q&A memory across Streamlit reruns.
 
-## Run OpsGraph AI Locally
+## Run DevOps Log Triage Agent Locally
 
 ```powershell
 uv sync
