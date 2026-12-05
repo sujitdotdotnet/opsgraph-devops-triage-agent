@@ -40,7 +40,7 @@ from devops_data import (
     redact_secrets,
     scan_for_secrets,
 )
-from llm_config import get_chat_model
+from llm_config import get_available_providers, get_chat_model
 
 DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "devops_triage_state.sqlite")
 
@@ -194,28 +194,68 @@ def _trace_entry(node: str, summary: str, status: str = "ok", duration_ms: int =
     }
 
 
-def _get_model_from_config(config: RunnableConfig, temperature: float = 0.0, max_tokens: int = 900):
+def _get_models_from_config(config: RunnableConfig, temperature: float = 0.0, max_tokens: int = 900) -> List[Any]:
+    """Return ordered list of (provider_name, chat_model) pairs for primary + fallback."""
     llm_cfg = (config or {}).get("configurable", {}).get("llm_settings", {}) or {}
-    return get_chat_model(
-        temperature=temperature,
-        max_tokens=max_tokens,
+    providers = get_available_providers(
         preferred_provider=llm_cfg.get("preferred_provider"),
         groq_override=llm_cfg.get("groq_key"),
         deepseek_override=llm_cfg.get("deepseek_key"),
     )
+    if not providers:
+        # Trigger standard clear RuntimeError from get_chat_model
+        get_chat_model(temperature=temperature, max_tokens=max_tokens)
+    return [
+        (
+            p,
+            get_chat_model(
+                temperature=temperature,
+                max_tokens=max_tokens,
+                preferred_provider=llm_cfg.get("preferred_provider"),
+                groq_override=llm_cfg.get("groq_key"),
+                deepseek_override=llm_cfg.get("deepseek_key"),
+                force_provider=p,
+            ),
+        )
+        for p in providers
+    ]
 
 
-def _invoke_structured(model, schema_cls, prompt: str):
-    """Invoke structured output cleanly across Groq and DeepSeek with JSON-mode fallback."""
+def _is_provider_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return any(
+        tok in msg
+        for tok in ("401", "invalid_api_key", "invalid api key", "authentication", "429", "rate limit", "quota")
+    )
+
+
+def _invoke_text(config: RunnableConfig, prompt: str, temperature: float = 0.0, max_tokens: int = 700) -> str:
+    """Invoke chat model text response with automatic provider fallback on 401/429."""
+    last_exc: Optional[Exception] = None
+    for _, model in _get_models_from_config(config, temperature=temperature, max_tokens=max_tokens):
+        try:
+            return model.invoke(prompt).content.strip()
+        except Exception as exc:
+            last_exc = exc
+            if _is_provider_error(exc):
+                continue
+            raise
+    if last_exc:
+        raise last_exc
+    raise RuntimeError("No LLM provider available.")
+
+
+def _invoke_structured_single(model, schema_cls, prompt: str):
+    """Invoke structured output on a single model with JSON-mode fallback."""
     try:
         structured = model.with_structured_output(schema_cls)
         result = structured.invoke(prompt)
         if result is not None:
             return result
-    except Exception:
-        pass
+    except Exception as exc:
+        if _is_provider_error(exc):
+            raise
 
-    # Fallback: explicit JSON output validated with Pydantic (handles long markdown fields on DeepSeek/Groq)
     schema_json = json.dumps(schema_cls.model_json_schema(), indent=2)
     json_prompt = (
         f"{prompt}\n\n"
@@ -227,14 +267,31 @@ def _invoke_structured(model, schema_cls, prompt: str):
         result = structured_json.invoke(json_prompt)
         if result is not None:
             return result
-    except Exception:
-        pass
+    except Exception as exc:
+        if _is_provider_error(exc):
+            raise
 
     raw = model.invoke(json_prompt).content.strip()
     match = re.search(r"\{.*\}", raw, flags=re.DOTALL)
     if not match:
         raise ValueError(f"Could not parse structured JSON for {schema_cls.__name__}: {raw[:300]}")
     return schema_cls.model_validate(json.loads(match.group(0)))
+
+
+def _invoke_structured(config: RunnableConfig, schema_cls, prompt: str, temperature: float = 0.0, max_tokens: int = 900):
+    """Invoke structured output with automatic fallback across configured providers on 401/429."""
+    last_exc: Optional[Exception] = None
+    for _, model in _get_models_from_config(config, temperature=temperature, max_tokens=max_tokens):
+        try:
+            return _invoke_structured_single(model, schema_cls, prompt)
+        except Exception as exc:
+            last_exc = exc
+            if _is_provider_error(exc):
+                continue
+            raise
+    if last_exc:
+        raise last_exc
+    raise RuntimeError("No LLM provider available.")
 
 
 def _match_service_key(raw_service: str, raw_logs: str) -> str:
@@ -250,7 +307,6 @@ def _match_service_key(raw_service: str, raw_logs: str) -> str:
 # ---------------------------------------------------------------------------
 def intake_router(state: DevOpsTriageState, config: RunnableConfig) -> Dict[str, Any]:
     t0 = time.perf_counter()
-    model = _get_model_from_config(config, temperature=0.0, max_tokens=250)
     has_prior_incident = bool(state.get("service_name") or state.get("ticket_title"))
 
     prompt = (
@@ -262,7 +318,7 @@ def intake_router(state: DevOpsTriageState, config: RunnableConfig) -> Dict[str,
         "- 'followup_qa': A conversational question, request for kubectl/SQL commands, summary, Slack update, or follow-up discussion.\n\n"
         f"User message:\n{state['user_input']}"
     )
-    res: IntakeRoute = _invoke_structured(model, IntakeRoute, prompt)
+    res: IntakeRoute = _invoke_structured(config, IntakeRoute, prompt, temperature=0.0, max_tokens=250)
     ms = int((time.perf_counter() - t0) * 1000)
 
     return {
@@ -279,7 +335,6 @@ def route_after_intake(state: DevOpsTriageState) -> str:
 
 def chat_assistant(state: DevOpsTriageState, config: RunnableConfig) -> Dict[str, Any]:
     t0 = time.perf_counter()
-    model = _get_model_from_config(config, temperature=0.2, max_tokens=700)
 
     context_bits = []
     if state.get("service_name"):
@@ -313,7 +368,7 @@ def chat_assistant(state: DevOpsTriageState, config: RunnableConfig) -> Dict[str
         + history_text
         + f"\n\nEngineer's question:\n{state['user_input']}"
     )
-    reply = model.invoke(prompt).content.strip()
+    reply = _invoke_text(config, prompt, temperature=0.2, max_tokens=700)
     ms = int((time.perf_counter() - t0) * 1000)
 
     return {
@@ -326,7 +381,6 @@ def chat_assistant(state: DevOpsTriageState, config: RunnableConfig) -> Dict[str
 
 def suppress_noise(state: DevOpsTriageState, config: RunnableConfig) -> Dict[str, Any]:
     t0 = time.perf_counter()
-    model = _get_model_from_config(config, temperature=0.0, max_tokens=300)
     prompt = (
         "These logs were classified as benign operational noise (no errors/warnings/outage).\n"
         "Write a concise 3-bullet SRE response explaining:\n"
@@ -335,7 +389,7 @@ def suppress_noise(state: DevOpsTriageState, config: RunnableConfig) -> Dict[str
         "3. One concrete log-router / FluentBit / Datadog filter rule to suppress this noise upstream.\n\n"
         f"Logs:\n{redact_secrets(state['user_input'])}"
     )
-    reply = model.invoke(prompt).content.strip()
+    reply = _invoke_text(config, prompt, temperature=0.0, max_tokens=300)
     ms = int((time.perf_counter() - t0) * 1000)
 
     return {
@@ -348,7 +402,6 @@ def suppress_noise(state: DevOpsTriageState, config: RunnableConfig) -> Dict[str
 
 def triage_logs(state: DevOpsTriageState, config: RunnableConfig) -> Dict[str, Any]:
     t0 = time.perf_counter()
-    model = _get_model_from_config(config, temperature=0.0, max_tokens=500)
     safe_logs = redact_secrets(state["user_input"])
 
     prompt = (
@@ -358,7 +411,7 @@ def triage_logs(state: DevOpsTriageState, config: RunnableConfig) -> Dict[str, A
         "and ticket_type ('Incident' for P1/P2 outages, 'Security Advisory' for secret/auth leaks, 'Tech Debt Story' for perf/deprecation, 'Bug' for defects).\n\n"
         f"Logs:\n{safe_logs}"
     )
-    res: LogTriageSchema = _invoke_structured(model, LogTriageSchema, prompt)
+    res: LogTriageSchema = _invoke_structured(config, LogTriageSchema, prompt, temperature=0.0, max_tokens=500)
     svc = _match_service_key(res.service_name, safe_logs)
     ms = int((time.perf_counter() - t0) * 1000)
 
@@ -547,7 +600,6 @@ def check_runbooks_security(state: DevOpsTriageState) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 def correlate_and_plan(state: DevOpsTriageState, config: RunnableConfig) -> Dict[str, Any]:
     t0 = time.perf_counter()
-    model = _get_model_from_config(config, temperature=0.0, max_tokens=350)
 
     latest_evidence = state.get("evidence", [])[-4:]
     ev_lines = "\n".join(f"- [{e['source']}] ({e['status']}): {e['detail']}" for e in latest_evidence)
@@ -562,7 +614,7 @@ def correlate_and_plan(state: DevOpsTriageState, config: RunnableConfig) -> Dict
         "whether a recent deployment or duplicate ticket is implicated, and the immediate recommended action. "
         "Never include any raw secret strings."
     )
-    correlation = model.invoke(prompt).content.strip()
+    correlation = _invoke_text(config, prompt, temperature=0.0, max_tokens=350)
     ms = int((time.perf_counter() - t0) * 1000)
 
     return {
@@ -576,7 +628,6 @@ def correlate_and_plan(state: DevOpsTriageState, config: RunnableConfig) -> Dict
 # ---------------------------------------------------------------------------
 def draft_ticket(state: DevOpsTriageState, config: RunnableConfig) -> Dict[str, Any]:
     t0 = time.perf_counter()
-    model = _get_model_from_config(config, temperature=0.1, max_tokens=2000)
 
     attempt = state.get("draft_attempts", 0) + 1
     latest_evidence = state.get("evidence", [])[-4:]
@@ -607,7 +658,7 @@ def draft_ticket(state: DevOpsTriageState, config: RunnableConfig) -> Dict[str, 
     if revision_notes:
         prompt += "\n--- REVISION INSTRUCTIONS ---\n" + "\n".join(revision_notes)
 
-    draft: TicketDraftSchema = _invoke_structured(model, TicketDraftSchema, prompt)
+    draft: TicketDraftSchema = _invoke_structured(config, TicketDraftSchema, prompt, temperature=0.1, max_tokens=2000)
     ms = int((time.perf_counter() - t0) * 1000)
 
     return {
@@ -630,7 +681,6 @@ def draft_ticket(state: DevOpsTriageState, config: RunnableConfig) -> Dict[str, 
 
 def review_ticket(state: DevOpsTriageState, config: RunnableConfig) -> Dict[str, Any]:
     t0 = time.perf_counter()
-    model = _get_model_from_config(config, temperature=0.0, max_tokens=300)
 
     # Deterministic DLP guardrail: if the draft accidentally leaked a secret, auto-fail it!
     leaked_in_draft = scan_for_secrets(f"{state.get('ticket_title', '')}\n{state.get('ticket_body', '')}")
@@ -660,7 +710,7 @@ def review_ticket(state: DevOpsTriageState, config: RunnableConfig) -> Dict[str,
         f"Priority: {state['ticket_priority']} | Story Points: {state['ticket_story_points']}\n\n"
         f"Body:\n{state['ticket_body']}"
     )
-    review: TicketQualityReview = _invoke_structured(model, TicketQualityReview, prompt)
+    review: TicketQualityReview = _invoke_structured(config, TicketQualityReview, prompt, temperature=0.0, max_tokens=300)
     ms = int((time.perf_counter() - t0) * 1000)
 
     return {

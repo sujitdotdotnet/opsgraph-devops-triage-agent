@@ -22,32 +22,65 @@ DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
 DEFAULT_DEEPSEEK_MODEL = "deepseek-chat"
 
 
+def _clean_key(val: str) -> str:
+    return (val or "").strip().strip('"').strip("'")
+
+
 def _read_secret(key: str, default: str = "") -> str:
     """Read a key from Streamlit secrets first, then environment variables."""
     try:
         import streamlit as st
 
         if hasattr(st, "secrets") and key in st.secrets:
-            val = str(st.secrets[key]).strip()
+            val = _clean_key(str(st.secrets[key]))
             if val:
                 return val
     except Exception:
         # Outside Streamlit runtime or no secrets.toml present
         pass
 
-    return os.getenv(key, default).strip()
+    return _clean_key(os.getenv(key, default))
 
 
 def get_groq_key(override: Optional[str] = None) -> str:
-    if override and override.strip():
-        return override.strip()
+    if override and _clean_key(override):
+        return _clean_key(override)
     return _read_secret("GROQ_API_KEY")
 
 
 def get_deepseek_key(override: Optional[str] = None) -> str:
-    if override and override.strip():
-        return override.strip()
+    if override and _clean_key(override):
+        return _clean_key(override)
     return _read_secret("DEEPSEEK_API_KEY")
+
+
+def get_available_providers(
+    preferred_provider: Optional[str] = None,
+    groq_override: Optional[str] = None,
+    deepseek_override: Optional[str] = None,
+) -> list[str]:
+    """Return ordered list of configured providers (primary first, fallback second)."""
+    pref = (preferred_provider or _read_secret("PREFERRED_PROVIDER", "")).strip().lower()
+    has_groq = bool(get_groq_key(groq_override))
+    has_deepseek = bool(get_deepseek_key(deepseek_override))
+
+    providers: list[str] = []
+    if pref == "deepseek":
+        if has_deepseek:
+            providers.append("DeepSeek")
+        if has_groq:
+            providers.append("Groq")
+    elif pref == "groq":
+        if has_groq:
+            providers.append("Groq")
+        if has_deepseek:
+            providers.append("DeepSeek")
+    else:
+        if has_groq:
+            providers.append("Groq")
+        if has_deepseek:
+            providers.append("DeepSeek")
+    return providers
 
 
 def get_active_provider(
@@ -56,20 +89,12 @@ def get_active_provider(
     deepseek_override: Optional[str] = None,
 ) -> str:
     """Return 'Groq', 'DeepSeek', or 'none'."""
-    pref = (preferred_provider or _read_secret("PREFERRED_PROVIDER", "")).strip().lower()
-    has_groq = bool(get_groq_key(groq_override))
-    has_deepseek = bool(get_deepseek_key(deepseek_override))
-
-    if pref == "deepseek" and has_deepseek:
-        return "DeepSeek"
-    if pref == "groq" and has_groq:
-        return "Groq"
-
-    if has_groq:
-        return "Groq"
-    if has_deepseek:
-        return "DeepSeek"
-    return "none"
+    providers = get_available_providers(
+        preferred_provider=preferred_provider,
+        groq_override=groq_override,
+        deepseek_override=deepseek_override,
+    )
+    return providers[0] if providers else "none"
 
 
 def get_model_name(provider: str) -> str:
@@ -86,9 +111,10 @@ def get_chat_model(
     preferred_provider: Optional[str] = None,
     groq_override: Optional[str] = None,
     deepseek_override: Optional[str] = None,
+    force_provider: Optional[str] = None,
 ):
     """Instantiate a LangChain chat model using Groq or DeepSeek."""
-    provider = get_active_provider(
+    provider = force_provider or get_active_provider(
         preferred_provider=preferred_provider,
         groq_override=groq_override,
         deepseek_override=deepseek_override,

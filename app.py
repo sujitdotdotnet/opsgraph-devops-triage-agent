@@ -348,22 +348,23 @@ with st.sidebar:
     st.caption("LangGraph DevOps Log Triage & Ticket Copilot")
 
     # 1. Provider & Secrets Status
+    st.session_state.preferred_provider = st.selectbox(
+        "LLM Provider",
+        ["Auto", "DeepSeek", "Groq"],
+        index=["Auto", "DeepSeek", "Groq"].index(st.session_state.preferred_provider),
+        help="Auto uses the primary configured secret and automatically falls back if a key returns 401/429.",
+    )
     active_provider = get_active_provider(
         preferred_provider=None if st.session_state.preferred_provider == "Auto" else st.session_state.preferred_provider,
         groq_override=st.session_state.sidebar_groq_key,
         deepseek_override=st.session_state.sidebar_deepseek_key,
     )
     if active_provider != "none":
-        st.success(f"LLM Connected: **{active_provider}** (`{get_model_name(active_provider)}`)")
+        st.success(f"Active LLM: **{active_provider}** (`{get_model_name(active_provider)}`)")
     else:
         st.error("No API key found. Add `GROQ_API_KEY` or `DEEPSEEK_API_KEY` in Streamlit Secrets or below.")
 
-    with st.expander("🔑 LLM Provider & API Key (Optional Override)", expanded=(active_provider == "none")):
-        st.session_state.preferred_provider = st.selectbox(
-            "Provider Priority",
-            ["Auto", "Groq", "DeepSeek"],
-            index=["Auto", "Groq", "DeepSeek"].index(st.session_state.preferred_provider),
-        )
+    with st.expander("🔑 Override API Keys (Session Only)", expanded=(active_provider == "none")):
         st.session_state.sidebar_groq_key = st.text_input(
             "Groq API Key (session-only)",
             value=st.session_state.sidebar_groq_key,
